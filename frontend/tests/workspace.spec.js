@@ -73,12 +73,13 @@ async function mockAPI(page) {
       body = { input_file: inputs[0], scenarios: scenarios.slice(0, 2) };
     else if (url.pathname === "/api/comparisons")
       body = {
-        scenarios: scenarios
-          .slice(0, 2)
-          .map((scenario, index) => ({
-            scenario,
-            input_files: index ? inputs.slice(0, 1) : inputs,
-          })),
+        scenarios: scenarios.slice(0, 2),
+        rows: [
+          [{ path: "input/energy.xml", missing: false }, { path: "input/energy.xml", missing: false }],
+          [{ path: "input/policy.xml", missing: true }, null],
+          [{ path: "input/moved.xml", missing: false, reordered: true }, null],
+          [null, { path: "input/moved.xml", missing: false, reordered: true }],
+        ],
       };
     return route.fulfill({ json: body });
   });
@@ -266,18 +267,19 @@ test("comparison shows differences and exports Excel", async ({ page }) => {
   );
   await page.goto("/compare?ids=a,b");
   await expect(
-    page.getByRole("heading", { name: "Compare scenarios", exact: true }),
+    page.getByRole("heading", { name: "Compare configurations", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("cell", { name: "policy.xml", exact: true }),
+    page.getByRole("cell", { name: /input\/policy.xml/ }),
   ).toBeVisible();
   await expect(
-    page.getByRole("cell", { name: "energy.xml", exact: true }),
-  ).toHaveCount(0);
-  await page.getByLabel("Show differences only").uncheck();
-  await expect(
-    page.getByRole("cell", { name: "energy.xml", exact: true }),
-  ).toBeVisible();
+    page.getByRole("cell", { name: "input/energy.xml", exact: true }),
+  ).toHaveCount(2);
+  await expect(page.getByRole("cell", { name: /input\/policy.xml/ })).toHaveClass(/comparison-missing/);
+  const moved = page.getByRole("cell", { name: /input\/moved.xml/ });
+  await expect(moved).toHaveCount(2);
+  await expect(moved.nth(0)).toHaveClass(/comparison-reordered/);
+  await expect(moved.nth(1)).toHaveClass(/comparison-reordered/);
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export Excel" }).click();
   expect((await downloadEvent).suggestedFilename()).toBe(

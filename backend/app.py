@@ -1393,10 +1393,15 @@ def configuration_comparison():
                 aligned.extend([None] * index + [entry] for entry in sequence[b1:b2])
         rows = aligned
     memberships = [set(entry['key'] for entry in sequence) for sequence in sequences]
+    # Shared paths that could not be aligned across all columns are displayed in
+    # different positions. Mark every occurrence, including partially aligned ones.
+    moved = {next(cell['key'] for cell in row if cell is not None)
+             for row in rows if any(cell is None for cell in row)}
     for row in rows:
         for cell in row:
             if cell is not None:
                 cell['missing'] = not all(cell['key'] in membership for membership in memberships)
+                cell['reordered'] = not cell['missing'] and cell['key'] in moved
                 del cell['key']
     return {'scenarios': scenarios, 'rows': rows}, None
 
@@ -1420,6 +1425,7 @@ def compare_scenarios():
     sheet = workbook.active
     sheet.title = 'Configuration comparison'
     yellow = PatternFill('solid', fgColor='FFFF00')
+    green = PatternFill('solid', fgColor='92D050')
     for index, scenario in enumerate(comparison['scenarios'], 1):
         cell = sheet.cell(1, index, f"{scenario.get('scenario_name', 'Scenario')} ({scenario['id']})")
         cell.font = Font(bold=True)
@@ -1431,6 +1437,8 @@ def compare_scenarios():
                 cell.data_type = 's'
                 if entry['missing']:
                     cell.fill = yellow
+                elif entry['reordered']:
+                    cell.fill = green
     sheet.freeze_panes = 'A2'
     output = io.BytesIO()
     workbook.save(output)

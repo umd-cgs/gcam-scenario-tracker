@@ -51,7 +51,7 @@ export default function Compare({ revision, notify }) {
           <div className="section-heading"><div>
             <h2>Configuration input files</h2>
             <p>File paths retain their order in each configuration. Yellow indicates a path missing from at least one configuration.</p>
-            <p>Matching paths may appear on different rows when their order differs.</p>
+            <p>Green indicates a path present in every configuration that appears on different rows because its order differs.</p>
           </div></div>
           <div className="table-card"><div className="table-scroll" tabIndex={0}>
             <table className="configuration-comparison">
@@ -61,8 +61,8 @@ export default function Compare({ revision, notify }) {
               ))}</tr></thead>
               <tbody>{comparison.rows.map((row, rowIndex) => (
                 <tr key={rowIndex}>{row.map((entry, index) => (
-                  <td key={comparison.scenarios[index].id} className={entry?.missing ? "comparison-missing" : ""}>
-                    {entry && <><span className="mono-cell">{entry.path}</span>{entry.missing && <span className="sr-only"> (missing from another configuration)</span>}</>}
+                  <td key={comparison.scenarios[index].id} className={entry?.missing ? "comparison-missing" : entry?.reordered ? "comparison-reordered" : ""}>
+                    {entry && <><span className="mono-cell">{entry.path}</span>{entry.missing && <span className="sr-only"> (missing from another configuration)</span>}{entry.reordered && <span className="sr-only"> (shared, in a different position)</span>}</>}
                   </td>
                 ))}</tr>
               ))}</tbody>
