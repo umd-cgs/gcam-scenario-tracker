@@ -125,7 +125,13 @@ export default function DataTable({
     state: { sorting, columnFilters, columnVisibility, rowSelection },
     initialState: { pagination: { pageSize: 25 } },
     getRowId: (row) => String(row.id),
-    onSortingChange: setSorting,
+    onSortingChange: (updater) => setSorting((previous) => {
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      return next.some(({ id }) => id !== "recency")
+        ? next.filter(({ id }) => id !== "recency")
+        : next;
+    }),
+    isMultiSortEvent: () => true,
     onColumnFiltersChange: setColumnFilters,
     onColumnVisibilityChange: changeColumnVisibility,
     onRowSelectionChange: (updater) => {
@@ -174,8 +180,14 @@ export default function DataTable({
       <div className="table-options">
         <span>
           {filteredCount.toLocaleString()} {label.toLowerCase()}
+          <span className="sort-hint"> · Click column headings to sort; numbers show priority.</span>
         </span>
         <div className="inline-actions">
+          {sorting.some(({ id }) => id !== "recency") && (
+            <button className="button quiet small" onClick={() => setSorting([])}>
+              Clear sorting
+            </button>
+          )}
           <button
             className={`button quiet small ${showFilters ? "active" : ""}`}
             onClick={() => setShowFilters(!showFilters)}
@@ -253,7 +265,7 @@ export default function DataTable({
                     key={header.id}
                     className={header.column.columnDef.meta?.className || ""}
                     aria-sort={
-                      header.column.getIsSorted()
+                      header.column.getIsSorted() && header.column.getSortIndex() === 0
                         ? header.column.getIsSorted() === "asc"
                           ? "ascending"
                           : "descending"
@@ -274,6 +286,12 @@ export default function DataTable({
                           )
                         ) : (
                           <ArrowUpDown size={13} />
+                        )}
+                        {header.column.getIsSorted() && (
+                          <span className="sort-priority" title={`Sort priority ${header.column.getSortIndex() + 1}`}>
+                            <span aria-hidden="true">{header.column.getSortIndex() + 1}</span>
+                            <span className="sr-only">{`, sort priority ${header.column.getSortIndex() + 1}, ${header.column.getIsSorted() === "asc" ? "ascending" : "descending"}`}</span>
+                          </span>
                         )}
                       </button>
                     ) : (

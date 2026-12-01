@@ -355,8 +355,32 @@ test("table pagination and sorting use TanStack state", async ({ page }) => {
   await page.getByRole("button", { name: "Previous page" }).click();
   await page.getByRole("button", { name: "Scenario", exact: true }).click();
   await expect(page.locator("tbody tr").first()).toContainText("Scenario 1");
-  await page.getByRole("button", { name: "Scenario", exact: true }).click();
+  await page.getByRole("columnheader", { name: /^Scenario/ }).getByRole("button").click();
   await expect(page.locator("tbody tr").first()).toContainText("Scenario 32");
+});
+
+test("multiple column sorts retain priority and sort ties", async ({ page }) => {
+  const ordered = [
+    { ...scenarios[0], id: "sort-a", scenario_name: "Low count", input_count: 1, submitted: "2026-09-19T10:00:00Z" },
+    { ...scenarios[0], id: "sort-b", scenario_name: "Older high", input_count: 2, submitted: "2026-09-15T10:00:00Z" },
+    { ...scenarios[0], id: "sort-c", scenario_name: "Newer high", input_count: 2, submitted: "2026-09-18T10:00:00Z" },
+  ];
+  await page.route("**/api/data*", (route) => route.fulfill({ json: { ...data, scenarios: ordered } }));
+  await page.goto("/");
+  const inputsHeader = page.getByRole("columnheader", { name: /^Inputs/ });
+  const submittedHeader = page.getByRole("columnheader", { name: /^Submitted/ });
+  await inputsHeader.getByRole("button").click();
+  if (await inputsHeader.getAttribute("aria-sort") !== "descending") await inputsHeader.getByRole("button").click();
+  await submittedHeader.getByRole("button").click();
+  const direction = await submittedHeader.locator(".sort-priority .sr-only").textContent();
+  if (!direction.includes("descending")) await submittedHeader.getByRole("button").click();
+  await expect(inputsHeader).toHaveAttribute("aria-sort", "descending");
+  await expect(submittedHeader.locator(".sort-priority")).toHaveAttribute("title", "Sort priority 2");
+  await expect(page.locator("tbody tr").nth(0)).toContainText("Newer high");
+  await expect(page.locator("tbody tr").nth(1)).toContainText("Older high");
+  await expect(page.locator("tbody tr").nth(2)).toContainText("Low count");
+  await page.getByRole("button", { name: "Clear sorting" }).click();
+  await expect(inputsHeader.locator(".sort-priority")).toHaveCount(0);
 });
 
 test("responsive layouts keep page within viewport and have no runtime errors", async ({
