@@ -262,6 +262,7 @@ test("comparison shows differences and exports Excel", async ({ page }) => {
     route.fulfill({
       contentType:
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      headers: { "Content-Disposition": 'attachment; filename="config_comp_Energy_futures_261204_1200.xlsx"' },
       body: Buffer.from("fixture-workbook"),
     }),
   );
@@ -283,7 +284,7 @@ test("comparison shows differences and exports Excel", async ({ page }) => {
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export Excel" }).click();
   expect((await downloadEvent).suggestedFilename()).toBe(
-    "scenario_comparison.xlsx",
+    "config_comp_Energy_futures_261204_1200.xlsx",
   );
 });
 

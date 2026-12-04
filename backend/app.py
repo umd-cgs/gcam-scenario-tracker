@@ -1442,9 +1442,18 @@ def compare_scenarios():
     sheet.freeze_panes = 'A2'
     output = io.BytesIO()
     workbook.save(output)
+    projects = [str(scenario.get('project_name') or '').strip()
+                for scenario in comparison['scenarios']]
+    shared_project = (projects[0] if projects[0] and
+                      all(project.casefold() == projects[0].casefold() for project in projects)
+                      else '')
+    safe_project = secure_filename(shared_project)[:80].strip('._')
+    timestamp_suffix = datetime.now(timezone.utc).strftime('%y%m%d_%H%M')
+    name_parts = ['config_comp'] + ([safe_project] if safe_project else []) + [timestamp_suffix]
+    filename = '_'.join(name_parts) + '.xlsx'
     return Response(output.getvalue(),
                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                    headers={'Content-Disposition': 'attachment;filename=scenario_comparison.xlsx'})
+                    headers={'Content-Disposition': f'attachment; filename="{filename}"'})
 
 
 @app.delete('/api/scenarios/<scenario_id>')

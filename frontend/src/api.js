@@ -32,7 +32,7 @@ export async function request(path, options = {}) {
   return response.json();
 }
 
-export async function download(path, fallbackName) {
+export async function download(path, fallbackName, useServerFilename = false) {
   const response = await fetch(`/api${path}`, { credentials: "same-origin" });
   const type = response.headers.get("Content-Type") || "";
   if (!response.ok || type.includes("json") || type.includes("text/html")) {
@@ -45,7 +45,9 @@ export async function download(path, fallbackName) {
   const href = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = href;
-  link.download = fallbackName;
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const serverFilename = disposition.match(/(?:^|;)\s*filename="([A-Za-z0-9_.-]+)"/i)?.[1];
+  link.download = (useServerFilename && serverFilename) || fallbackName;
   document.body.append(link);
   link.click();
   link.remove();

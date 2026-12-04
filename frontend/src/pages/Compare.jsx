@@ -28,7 +28,8 @@ export default function Compare({ revision, notify }) {
   async function exportReport() {
     setBusy(true);
     try {
-      await download(`/comparisons/export?ids=${encodeURIComponent(idsText)}`, "scenario_comparison.xlsx");
+      const timestamp = new Date().toISOString().slice(2, 16).replace(/[-:]/g, "").replace("T", "_");
+      await download(`/comparisons/export?ids=${encodeURIComponent(idsText)}`, `config_comp_${timestamp}.xlsx`, true);
     } catch (err) {
       notify(err.message, "error");
     } finally {
