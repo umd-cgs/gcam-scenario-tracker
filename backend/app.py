@@ -263,11 +263,11 @@ def drive_available():
     return get_drive_service() is not None
 
 
-def upload_file_to_drive(content, filename, folder_id=None, mime_type='application/xml'):
+def upload_file_to_drive(content, filename, folder_id=None, mime_type='application/xml', file_id=None):
     """Store text content in Drive and return the new file's id, or None.
 
-    A repeat upload of the same filename creates a second file rather than
-    replacing the first. That is intentional: each scenario keeps the exact
+    Unless a reserved file_id is supplied, a repeat upload of the same filename
+    creates a second file rather than replacing the first. That is intentional: each scenario keeps the exact
     config it was uploaded with, even when two share a name.
     """
     service = get_drive_service()
@@ -280,11 +280,16 @@ def upload_file_to_drive(content, filename, folder_id=None, mime_type='applicati
         data = content.encode('utf-8') if isinstance(content, str) else content
         media = MediaIoBaseUpload(BytesIO(data), mimetype=mime_type, resumable=False)
         metadata = {'name': filename, 'parents': [folder_id or DRIVE_CONFIGS_FOLDER_ID]}
+        if file_id:
+            metadata['id'] = file_id
         created = service.files().create(
             body=metadata, media_body=media, fields='id', supportsAllDrives=True
         ).execute()
         return created.get('id')
     except Exception as e:
+        # Retrying a create with a pre-generated ID cannot create a second file.
+        if file_id and getattr(getattr(e, 'resp', None), 'status', None) == 409:
+            return file_id
         print(f"Error uploading {filename} to Drive: {e}")
         return None
 
@@ -314,7 +319,7 @@ def get_file_content(file_id):
     Keeps the two storage generations working side by side so the migration
     does not have to be atomic.
     """
-    if file_id is None or not str(file_id).strip():
+    if file_id is None or not str(file_id).strip() or str(file_id).startswith('pending:'):
         return None
     if is_legacy_file_id(file_id):
         return download_file_from_sheet(file_id)
@@ -994,6 +999,10 @@ def link_config_inputs(scenario_id, input_files, upload_date, uploaded_by='Auto-
 
     # A failed read must not be interpreted as an empty registry (duplicate IDs/files).
     existing_files = {inp['file_name']: inp['id'] for inp in read_input_records()}
+    existing_links = {
+        (str(link['scenario_id']), str(link['input_file_id']), link['component_key'])
+        for link in read_junction_records()
+    }
 
     new_files_to_add = []
     junctions_to_add = []
@@ -1022,7 +1031,10 @@ def link_config_inputs(scenario_id, input_files, upload_date, uploaded_by='Auto-
             existing_files[name] = input_id
             next_input_id += 1
 
-        junctions_to_add.append([scenario_id, input_id, input_file['component_key']])
+        key = (str(scenario_id), str(input_id), input_file['component_key'])
+        if key not in existing_links:
+            junctions_to_add.append([scenario_id, input_id, input_file['component_key']])
+            existing_links.add(key)
 
     if new_files_to_add:
         inputs_sheet.append_rows(new_files_to_add)
@@ -1696,11 +1708,12 @@ def apply_config_from_logs(records, scenario_ids):
     upload produces. Without it the tracker knows a run happened but not what
     went into it.
 
-    Skips a scenario that already has a config recorded, so re-sending a log
-    never duplicates junction rows. Returns a summary dict.
+    Completed configs are skipped. Pending reservations reuse the same Drive
+    ID and append only missing input links before marking the config complete.
+    Returns a summary dict.
     """
     if scenarios_sheet is None:
-        return {'configs': 0, 'linked': 0, 'skipped': 0, 'errors': 0}
+        return {'configs': 0, 'linked': 0, 'skipped': 0, 'errors': 1}
 
     header = scenarios_sheet.row_values(1)
     try:
@@ -1708,27 +1721,29 @@ def apply_config_from_logs(records, scenario_ids):
         id_idx = header.index('id')
         cfg_idx = header.index('config_file_id')
     except ValueError:
-        return {'configs': 0, 'linked': 0, 'skipped': 0, 'errors': 0}
+        return {'configs': 0, 'linked': 0, 'skipped': 0, 'errors': 1}
 
     # Which scenarios already have a config, and where their row is
     rows = scenarios_sheet.get_all_values()
-    row_of, has_config = {}, set()
+    row_of, config_ids = {}, {}
     for n, row in enumerate(rows[1:], start=2):
         if len(row) > id_idx:
             sid = str(row[id_idx]).strip()
             if sid:
                 row_of[sid] = n
                 if len(row) > cfg_idx and str(row[cfg_idx]).strip():
-                    has_config.add(sid)
+                    config_ids[sid] = str(row[cfg_idx]).strip()
 
     summary = {'configs': 0, 'linked': 0, 'skipped': 0, 'errors': 0}
-    updates = []
     upload_date = datetime.now().isoformat()
 
     # One config per job_id; a restart re-sends the same one
     seen_jobs = set()
     for rec in records:
         content = rec.get('config_content')
+        if rec.get('config_snapshot_required') and not (isinstance(content, str) and content.strip()):
+            summary['errors'] += 1
+            continue
         jid = str(rec.get('job_id', '')).strip()
         if not content or not jid or jid in seen_jobs:
             continue
@@ -1736,9 +1751,10 @@ def apply_config_from_logs(records, scenario_ids):
 
         scenario_id = scenario_ids.get(jid)
         if not scenario_id:
-            summary['skipped'] += 1
+            summary['errors'] += 1
             continue
-        if scenario_id in has_config:
+        stored_id = config_ids.get(scenario_id, '')
+        if stored_id and not stored_id.startswith('pending:'):
             summary['skipped'] += 1
             continue
 
@@ -1751,7 +1767,21 @@ def apply_config_from_logs(records, scenario_ids):
 
         filename = rec.get('config_file') or f'configuration_{jid}.xml'
         filename = os.path.basename(filename)
-        file_id = upload_file_to_drive(content, filename, DRIVE_CONFIGS_FOLDER_ID)
+        # Persist a reserved Drive ID before creating anything. An uncertain
+        # Sheets write is retried by re-reading the row; no upload starts until
+        # the reservation is acknowledged. Pending IDs are never downloadable.
+        row_num = row_of[scenario_id]
+        if stored_id.startswith('pending:'):
+            reserved_id = stored_id.removeprefix('pending:')
+        else:
+            service = get_drive_service()
+            if service is None:
+                raise RuntimeError('Drive unavailable')
+            reserved_id = service.files().generateIds(count=1, space='drive').execute()['ids'][0]
+            scenarios_sheet.update_cell(row_num, col_config, 'pending:' + reserved_id)
+            config_ids[scenario_id] = 'pending:' + reserved_id
+        file_id = upload_file_to_drive(content, filename, DRIVE_CONFIGS_FOLDER_ID,
+                                       file_id=reserved_id)
         if not file_id:
             print(f"WARN: Drive upload failed for job {jid}; not linking inputs")
             summary['errors'] += 1
@@ -1761,13 +1791,9 @@ def apply_config_from_logs(records, scenario_ids):
         summary['configs'] += 1
         summary['linked'] += result['linked']
 
-        row_num = row_of.get(scenario_id)
-        if row_num:
-            updates.append({'range': gspread.utils.rowcol_to_a1(row_num, col_config),
-                            'values': [[file_id]]})
-
-    if updates:
-        scenarios_sheet.batch_update(updates)
+        # Mark complete only after both the upload and input links succeed.
+        scenarios_sheet.update_cell(row_num, col_config, file_id)
+        config_ids[scenario_id] = file_id
 
     return summary
 
@@ -1897,16 +1923,16 @@ def apply_scenario_upserts(records):
     job_id. Returns {'created': N, 'updated': M}. Reads the sheet once and writes
     in batched calls to stay within API rate limits."""
     if scenarios_sheet is None:
-        return {'created': 0, 'updated': 0}
+        raise RuntimeError('Scenarios sheet unavailable')
     from gspread.utils import rowcol_to_a1
 
     values = scenarios_sheet.get_all_values()
     if not values:
-        return {'created': 0, 'updated': 0}
+        raise ValueError('Scenarios sheet has no header')
     header = values[0]
     col = {name: i for i, name in enumerate(header)}
-    if 'job_id' not in col:
-        return {'created': 0, 'updated': 0}
+    if 'job_id' not in col or 'id' not in col:
+        raise ValueError('Scenarios sheet lacks id or job_id')
     jid_idx = col['job_id']
 
     # Existing job_id -> sheet row number (1-indexed; data starts at row 2).
@@ -1941,6 +1967,13 @@ def apply_scenario_upserts(records):
 
         if jid in existing_rownum:
             rownum = existing_rownum[jid]
+            sheet_row = values[rownum - 1]
+            if rec.get('event') == 'started':
+                # Late/replayed starts fill missing identity, never regress a
+                # finished run or overwrite edits to an existing scenario.
+                fields = {name: val for name, val in fields.items()
+                          if name in col and (len(sheet_row) <= col[name]
+                                              or not str(sheet_row[col[name]]).strip())}
             for name, val in fields.items():
                 if val != '' and name in col:
                     updates.append((rownum, col[name], val))
@@ -2003,8 +2036,8 @@ def ingest_logs():
     X-Ingest-Token header).
 
     Records already present (same job_id+restart_count+event) are skipped, so
-    re-sending a batch never creates duplicate rows. Newly-stored records are
-    also upserted into the Scenarios sheet by job_id (started creates the row,
+    re-sending a batch never creates duplicate raw log rows. All records are
+    upserted into the Scenarios sheet by job_id on every attempt (started creates the row,
     finished updates it). Returns {"received": N, "skipped": M, "scenarios":
     {...}} on success; the sender can safely delete all files in the batch after
     any 200 response.
@@ -2040,7 +2073,6 @@ def ingest_logs():
                 seen.add(zaratan_log_key(row[0], row[1], row[2]))
 
         rows = []
-        new_records = []
         skipped = 0
         for r in records:
             if not isinstance(r, dict):
@@ -2051,7 +2083,6 @@ def ingest_logs():
                 continue
             seen.add(key)
             rows.append(zaratan_log_to_row(r))
-            new_records.append(r)
 
         if rows:
             zaratan_logs_sheet.append_rows(rows)
@@ -2059,18 +2090,23 @@ def ingest_logs():
         configs = {'configs': 0, 'linked': 0, 'skipped': 0, 'errors': 0}
         scenarios_error = None
         try:
-            scenarios = apply_scenario_upserts(new_records)
-            # Logs that carry the run's config give the scenario its input files
-            configs = apply_config_from_logs(new_records, scenarios.get('scenario_ids', {}))
-            invalidate_cache()
+            # Raw log deduplication is independent of derived scenario writes.
+            # Reapply events so failures after the raw append can recover.
+            scenarios = apply_scenario_upserts(records)
+            scenario_ids = scenarios.get('scenario_ids', {})
+            configs = apply_config_from_logs(records, scenario_ids)
         except Exception as se:
             scenarios_error = str(se)
+        finally:
+            invalidate_cache()
 
         scenarios_summary = {k: v for k, v in scenarios.items() if k != 'scenario_ids'}
         result = {'status': 'ok', 'received': len(rows), 'skipped': skipped,
                   'scenarios': scenarios_summary, 'configs': configs}
         if scenarios_error:
             result['scenarios_error'] = scenarios_error
+        if scenarios_error or configs.get('errors'):
+            return jsonify(result), 503
         return jsonify(result)
     except Exception as e:
         return jsonify({'status': 'error', 'message': str(e)}), 500

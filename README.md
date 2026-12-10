@@ -221,10 +221,13 @@ when `ENABLE_MAINTENANCE_API=1`. Production Compose disables these by default.
   180 seconds per request. Large uploads and exports temporarily delay other requests.
 - Google Sheets and Drive operations are not a transaction. A failed multi-step
   operation can leave partial data; inspect/refresh before retrying.
-- The existing ingestion contract can report `scenarios_error` or configuration
-  errors in an HTTP 200 response after raw logs have been stored. The existing sender
-  deletes files on HTTP 200. Preserve an upstream log archive and inspect response
-  bodies during cutover; this migration does not redesign ingestion replay semantics.
+- Log ingestion returns HTTP 503 when scenario or configuration writes fail, so
+  the sender retains the batch for retry. Replays repair scenario writes even when
+  the raw event was already recorded. Configuration uploads reserve a Drive ID in
+  `config_file_id` as `pending:<id>` before uploading, reuse it on retries, and
+  deduplicate input links. The pending marker becomes the normal Drive ID only
+  after all steps succeed; pending configurations cannot be downloaded.
+  This relies on the single-worker/single-writer constraint above.
 - Deleting scenarios retains archived Drive files, while removing legacy Sheet-backed
   configuration content and orphaned input metadata as before.
 - A server snapshot does not back up Google Sheets/Drive.
